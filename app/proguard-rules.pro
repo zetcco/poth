@@ -3,3 +3,7 @@
 # database the same way.
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
 -keep class * extends androidx.work.InputMerger { <init>(); }
+
+# Glance finds a widget's placed copies by its class name. R8 merges the two widget classes into
+# one, so updating either redraws both kinds, and the bars turn into the calendar.
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget
