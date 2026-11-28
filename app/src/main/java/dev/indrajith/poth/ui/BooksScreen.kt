@@ -1,6 +1,10 @@
 package dev.indrajith.poth.ui
 
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -62,19 +66,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.indrajith.poth.Graph
 import dev.indrajith.poth.R
 import dev.indrajith.poth.data.Book
+import dev.indrajith.poth.data.BookFiles
 import dev.indrajith.poth.data.Shelf
 import dev.indrajith.poth.dictionary.Words
 import dev.indrajith.poth.epub.EpubException
 import dev.indrajith.poth.stats.ReadingStats
 import dev.indrajith.poth.stats.ReadingSummary
+import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
@@ -90,7 +98,7 @@ private val coverCache = HashMap<String, ImageBitmap>()
 
 /**
  * The library: where reading is (the last book, today, the streak), then the books by shelf as
- * covers with how far through each is. A book held down can be put on a shelf; "Add book" copies
+ * covers with how far through each is. A book held down can be put on a shelf or shared; "Add book" copies
  * an EPUB in from the file picker and opens it.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -104,6 +112,7 @@ fun BooksScreen(graph: Graph, onOpen: (String) -> Unit, onStats: () -> Unit, onD
     val summary by produceState<ReadingSummary?>(null, books) {
         value = withContext(Dispatchers.IO) { graph.readingSummary(zone) }
     }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var importing by remember { mutableStateOf(false) }
@@ -196,6 +205,17 @@ fun BooksScreen(graph: Graph, onOpen: (String) -> Unit, onStats: () -> Unit, onD
                         onOpen = { onOpen(book.id) },
                         onShelve = { shelving = book },
                         onTakeOff = { graph.scope.launch(Dispatchers.IO) { graph.shelves.takeOff(book.id) } },
+                        onShare = {
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) { shareable(context, graph.files, book) }
+                                val send = Intent(Intent.ACTION_SEND)
+                                    .setType(EPUB_MIME)
+                                    .putExtra(Intent.EXTRA_STREAM, uri)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                send.clipData = ClipData.newRawUri(null, uri)
+                                context.startActivity(Intent.createChooser(send, null))
+                            }
+                        },
                     )
                 }
             }
@@ -329,7 +349,7 @@ private fun ShelfHeader(name: String, count: Int, onRename: (() -> Unit)?) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BookTile(graph: Graph, book: Book, shelf: Shelf?, onOpen: () -> Unit, onShelve: () -> Unit, onTakeOff: () -> Unit) {
+private fun BookTile(graph: Graph, book: Book, shelf: Shelf?, onOpen: () -> Unit, onShelve: () -> Unit, onTakeOff: () -> Unit, onShare: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })) {
         Box {
@@ -337,6 +357,7 @@ private fun BookTile(graph: Graph, book: Book, shelf: Shelf?, onOpen: () -> Unit
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (shelf == null) "Put on a shelf…" else "Move to another shelf…") }, onClick = { menu = false; onShelve() })
                 if (shelf != null) DropdownMenuItem(text = { Text("Take off ${shelf.name}") }, onClick = { menu = false; onTakeOff() })
+                DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; onShare() })
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -444,4 +465,20 @@ private fun NameDialog(title: String, initial: String, confirm: String, onConfir
         confirmButton = { TextButton(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * [book]'s EPUB as a file other apps may read through poth's provider, under the name it was added
+ * with rather than its SHA-256. Only the last book shared is kept.
+ */
+private fun shareable(context: Context, files: BookFiles, book: Book): Uri {
+    val dir = File(context.cacheDir, "shared/books")
+    dir.deleteRecursively()
+    dir.mkdirs()
+    // Added from a picker that gave no name, it is named by its SHA-256; the title says more.
+    val name = (if (book.fileName.startsWith(book.id)) book.title else book.fileName.let { if (it.endsWith(".epub", ignoreCase = true)) it.dropLast(5) else it })
+        .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        .ifBlank { "book" }
+    val file = files.of(book.id).copyTo(File(dir, "$name.epub"))
+    return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 }
