@@ -87,7 +87,7 @@ private class Listing(val entries: List<Entry>) {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun DictionaryScreen(graph: Graph, onBack: () -> Unit) {
+fun DictionaryScreen(graph: Graph, onBack: () -> Unit, startAround: Long? = null) {
     val dictionary = graph.dictionary
     val changes by dictionary.changes.collectAsStateWithLifecycle()
     val shelfChanges by graph.shelves.changes.collectAsStateWithLifecycle()
@@ -101,7 +101,22 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit) {
     val trail = remember { CardTrail() }
     var editing by remember { mutableStateOf<Entry?>(null) }
     var choosingPlace by remember { mutableStateOf(false) }
-    var showingGraph by rememberSaveable { mutableStateOf(false) }
+    var showingGraph by rememberSaveable { mutableStateOf(startAround != null) }
+    // The graph around one entry, from its card; Back goes where the card was: the whole graph,
+    // the list, or (opened from a book) the book.
+    var graphAround by rememberSaveable { mutableStateOf(startAround) }
+    var aroundFromGraph by rememberSaveable { mutableStateOf(false) }
+    fun leaveGraph() {
+        when {
+            graphAround != null && aroundFromGraph -> graphAround = null
+            startAround != null -> onBack()
+            else -> {
+                trail.close()
+                graphAround = null
+                showingGraph = false
+            }
+        }
+    }
     val context = LocalContext.current
     // The keyboard goes before a card or the editor comes up, which it would cover.
     val focus = LocalFocusManager.current
@@ -132,7 +147,7 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit) {
             }
             .sortedBy { it.name.lowercase() }
     }
-    BackHandler(enabled = showingGraph && trail.ids.isEmpty() && editing == null) { showingGraph = false }
+    BackHandler(enabled = showingGraph && trail.ids.isEmpty() && editing == null) { leaveGraph() }
     val matcher = remember(entries) { Matcher(entries.flatMap { entry -> entry.terms.map { it to entry.id } }) }
     val list = rememberLazyListState()
     val scrolled by remember { derivedStateOf { list.canScrollBackward } }
@@ -144,11 +159,13 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit) {
             GraphScreen(
                 places = graphPlaces,
                 focused = trail.ids.toSet(),
+                around = graphAround,
+                onAround = { graphAround = it },
                 onOpen = { trail.open(listOf(it)) },
                 onClear = { trail.close() },
                 onBack = {
                     trail.close()
-                    showingGraph = false
+                    leaveGraph()
                 },
             )
         } else Scaffold(
@@ -251,6 +268,11 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit) {
                 } else {
                     Toast.makeText(context, "No entry for “$target” yet. Hold the word in a book to write one.", Toast.LENGTH_LONG).show()
                 }
+            },
+            onGraph = { entry ->
+                aroundFromGraph = showingGraph
+                graphAround = entry.id
+                showingGraph = true
             },
             // Over the graph, another entry can be tapped while one is open.
             modal = !showingGraph,

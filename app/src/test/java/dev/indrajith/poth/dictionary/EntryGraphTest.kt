@@ -77,4 +77,13 @@ class EntryGraphTest {
         assertFalse(physics.moving)
         for (id in 1L..6L) physics.point(id)!!.let { assertFalse(it.x.isNaN() || it.y.isNaN()) }
     }
+
+    @Test
+    fun aroundAnEntryAreTheOnesAStepOrTwoAway() {
+        val entries = listOf(henry, mortimer, holmes, watson, barrymore, selden)
+        // Watson links to Holmes, who links to Sir Henry and Mortimer.
+        assertEquals(listOf(holmes, watson), EntryGraph.around(entries, root = 4, steps = 1))
+        assertEquals(listOf(henry, mortimer, holmes, watson), EntryGraph.around(entries, root = 4, steps = 2))
+        assertEquals(listOf(selden), EntryGraph.around(entries, root = 6, steps = 2))
+    }
 }

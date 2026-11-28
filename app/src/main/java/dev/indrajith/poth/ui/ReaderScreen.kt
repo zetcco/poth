@@ -139,7 +139,7 @@ private sealed interface Opening {
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ReaderScreen(graph: Graph, bookId: String, onBack: () -> Unit, onDictionary: () -> Unit) {
+fun ReaderScreen(graph: Graph, bookId: String, onBack: () -> Unit, onDictionary: () -> Unit, onGraph: (Long) -> Unit) {
     val opening by produceState<Opening>(Opening.Loading, bookId) {
         val result = withContext(Dispatchers.IO) {
             try {
@@ -165,14 +165,14 @@ fun ReaderScreen(graph: Graph, bookId: String, onBack: () -> Unit, onDictionary:
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(32.dp),
             )
-            is Opening.Ready -> Reader(graph, bookId, state.book, state.position, onBack, onDictionary)
+            is Opening.Ready -> Reader(graph, bookId, state.book, state.position, onBack, onDictionary, onGraph)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Reader(graph: Graph, bookId: String, book: OpenBook, start: Position, onBack: () -> Unit, onDictionary: () -> Unit) {
+private fun Reader(graph: Graph, bookId: String, book: OpenBook, start: Position, onBack: () -> Unit, onDictionary: () -> Unit, onGraph: (Long) -> Unit) {
     val scope = rememberCoroutineScope()
     var position by remember { mutableStateOf(start) }
     var laidOutBefore by remember { mutableStateOf(false) }
@@ -542,6 +542,7 @@ private fun Reader(graph: Graph, bookId: String, book: OpenBook, start: Position
                     editing = Entry(headword = target, scope = guess)
                 }
             },
+            onGraph = { entry -> onGraph(entry.id) },
         )
         EntryEditor(
             entry = editing,

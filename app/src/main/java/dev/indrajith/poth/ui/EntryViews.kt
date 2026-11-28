@@ -180,8 +180,9 @@ private data class CardPage(val entries: List<Entry>, val depth: Int, val previo
  * all the entries it can show. A link in an entry leads on to the entries it names
  * ([onEntryLink]); Back, or the button at the top, goes back through the links followed, and
  * from the first entry closes the card, as a tap above it does. Without [actions] there are no
- * quick actions, and without [onAddAnother] no way to add another meaning. Not [modal], what is
- * above the card stays as it is and can still be used.
+ * quick actions, without [onAddAnother] no way to add another meaning, and without [onGraph] no
+ * way to see an entry's links as a graph (general words are in none). Not [modal], what is above
+ * the card stays as it is and can still be used.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -196,6 +197,7 @@ fun EntryCard(
     onEdit: (Entry) -> Unit,
     onAddAnother: ((Entry) -> Unit)?,
     onEntryLink: (String) -> Unit,
+    onGraph: ((Entry) -> Unit)? = null,
     modal: Boolean = true,
 ) {
     val current = entries.filter { it.id in trail.ids }
@@ -261,6 +263,7 @@ fun EntryCard(
                                     onEdit = { onEdit(entry) },
                                     onEntryLink = onEntryLink,
                                     onOpen = { trail.follow(listOf(it.id)) },
+                                    onGraph = onGraph?.takeIf { entry.scope != Scope.LIBRARY }?.let { { it(entry) } },
                                 )
                             }
                         }
@@ -314,6 +317,7 @@ private fun EntryView(
     onEdit: () -> Unit,
     onEntryLink: (String) -> Unit,
     onOpen: (Entry) -> Unit,
+    onGraph: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -322,6 +326,9 @@ private fun EntryView(
                 Text(entry.headword, style = MaterialTheme.typography.headlineSmall)
                 val also = entry.aliases.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = " · also ")
                 Text(scope + also.orEmpty(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (onGraph != null) {
+                IconButton(onClick = onGraph) { Icon(painterResource(R.drawable.ic_graph), contentDescription = "Graph around ${entry.headword}") }
             }
             IconButton(onClick = onEdit) { Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit ${entry.headword}") }
         }

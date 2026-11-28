@@ -23,6 +23,8 @@ fun PothRoot(openStats: MutableStateFlow<Boolean>) {
     var openBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var statsOpen by rememberSaveable { mutableStateOf(false) }
     var dictionaryOpen by rememberSaveable { mutableStateOf(false) }
+    // An entry whose graph a book's card asked for.
+    var graphAround by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val statsAsked by openStats.collectAsState()
     LaunchedEffect(statsAsked) {
@@ -39,12 +41,25 @@ fun PothRoot(openStats: MutableStateFlow<Boolean>) {
             StatsScreen(graph, onBack = { statsOpen = false })
         }
         dictionaryOpen -> {
-            BackHandler { dictionaryOpen = false }
-            DictionaryScreen(graph, onBack = { dictionaryOpen = false })
+            fun close() {
+                dictionaryOpen = false
+                graphAround = null
+            }
+            BackHandler { close() }
+            DictionaryScreen(graph, onBack = ::close, startAround = graphAround)
         }
         bookId != null -> {
             BackHandler { openBookId = null }
-            ReaderScreen(graph, bookId, onBack = { openBookId = null }, onDictionary = { dictionaryOpen = true })
+            ReaderScreen(
+                graph,
+                bookId,
+                onBack = { openBookId = null },
+                onDictionary = { dictionaryOpen = true },
+                onGraph = { id ->
+                    graphAround = id
+                    dictionaryOpen = true
+                },
+            )
         }
         else -> BooksScreen(graph, onOpen = { openBookId = it }, onStats = { statsOpen = true }, onDictionary = { dictionaryOpen = true })
     }

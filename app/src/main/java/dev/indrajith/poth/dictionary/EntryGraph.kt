@@ -40,6 +40,18 @@ object EntryGraph {
             .distinct()
             .sortedWith(compareBy({ it.a }, { it.b }))
 
+    /** [root] and the entries among [entries] at most [steps] links from it, whichever way the links go. */
+    fun around(entries: List<Entry>, root: Long, steps: Int): List<Entry> {
+        val neighbours = Layout(emptyMap(), edges(entries)).neighbours
+        var reached = setOf(root)
+        var last = reached
+        repeat(steps) {
+            last = last.flatMap { neighbours[it].orEmpty() }.toSet() - reached
+            reached = reached + last
+        }
+        return entries.filter { it.id in reached }
+    }
+
     /**
      * Lays [entries] out: the linked ones by forces, each line pulling its ends together and
      * every point pushing the others away, until they settle; with [unlinked], the entries

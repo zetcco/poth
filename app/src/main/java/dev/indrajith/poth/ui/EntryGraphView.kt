@@ -25,6 +25,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -85,22 +87,38 @@ class GraphPlace(val key: String, val name: String, val entries: List<Entry>)
 
 /**
  * The dictionary's links as a graph, one place at a time (chosen by the chips at the top when
- * there is more than one), with or without the entries that link nowhere. Tapping an entry opens
- * its card ([onOpen]), which leaves the graph usable above it.
+ * there is more than one), with or without the entries that link nowhere. With [around], only
+ * that entry and the ones a step or two from it ([onAround] null goes back to the whole place).
+ * Tapping an entry opens its card ([onOpen]), which leaves the graph usable above it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GraphScreen(places: List<GraphPlace>, focused: Set<Long>, onOpen: (Long) -> Unit, onClear: () -> Unit, onBack: () -> Unit) {
+fun GraphScreen(
+    places: List<GraphPlace>,
+    focused: Set<Long>,
+    around: Long?,
+    onAround: (Long?) -> Unit,
+    onOpen: (Long) -> Unit,
+    onClear: () -> Unit,
+    onBack: () -> Unit,
+) {
     var placeKey by rememberSaveable { mutableStateOf<String?>(null) }
-    // The fullest place to start with.
-    val place = places.firstOrNull { it.key == placeKey } ?: places.maxByOrNull { it.entries.size }
+    val root = around?.let { id -> places.firstNotNullOfOrNull { place -> place.entries.firstOrNull { it.id == id } } }
+    // The place of the entry it is around, or the one picked, or the fullest.
+    val place = places.firstOrNull { place -> root != null && root in place.entries }
+        ?: places.firstOrNull { it.key == placeKey }
+        ?: places.maxByOrNull { it.entries.size }
     var unlinked by rememberSaveable { mutableStateOf(true) }
-    val camera = remember(place?.key) { GraphCamera() }
+    var steps by rememberSaveable { mutableIntStateOf(1) }
+    val shown = remember(place, root, steps) {
+        if (root == null) place?.entries else place?.entries?.let { EntryGraph.around(it, root.id, steps) }
+    }
+    val camera = remember(place?.key, root?.id, steps) { GraphCamera() }
     val scope = rememberCoroutineScope()
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (places.size == 1) place!!.name else "Graph") },
+                title = { Text(if (places.size == 1 || root != null) place!!.name else "Graph", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_back), contentDescription = "Back") }
                 },
@@ -115,36 +133,63 @@ fun GraphScreen(places: List<GraphPlace>, focused: Set<Long>, onOpen: (Long) -> 
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (places.size > 1) {
-                    for (each in places) {
-                        FilterChip(
-                            selected = each == place,
-                            onClick = {
-                                placeKey = each.key
-                                onClear()
-                            },
-                            label = { Text(each.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
+                if (root != null) {
+                    InputChip(
+                        selected = true,
+                        onClick = { onAround(null) },
+                        label = { Text("Around ${root.headword}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = "Whole graph", modifier = Modifier.size(InputChipDefaults.IconSize))
+                        },
+                    )
+                    Toggle("2 steps", steps == 2) { steps = if (steps == 2) 1 else 2 }
+                } else {
+                    if (places.size > 1) {
+                        for (each in places) {
+                            FilterChip(
+                                selected = each == place,
+                                onClick = {
+                                    placeKey = each.key
+                                    onClear()
+                                },
+                                label = { Text(each.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
                     }
+                    Toggle("Unlinked", unlinked) { unlinked = !unlinked }
                 }
-                FilterChip(
-                    selected = unlinked,
-                    onClick = { unlinked = !unlinked },
-                    label = { Text("Unlinked") },
-                    leadingIcon = if (unlinked) {
-                        { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-                    } else {
-                        null
-                    },
-                )
             }
-            if (place != null) {
-                key(place.key) {
-                    EntryGraphView(place.entries, unlinked, camera, focused, onOpen, onClear, Modifier.weight(1f).fillMaxWidth())
+            if (place != null && shown != null) {
+                key(place.key, root?.id, steps) {
+                    EntryGraphView(
+                        shown,
+                        unlinked = unlinked || root != null,
+                        camera,
+                        focused,
+                        root = root?.id,
+                        onOpen,
+                        onClear,
+                        Modifier.weight(1f).fillMaxWidth(),
+                    )
                 }
             }
         }
     }
+}
+
+/** A chip that is on or off, ticked when on. */
+@Composable
+private fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = on,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (on) {
+            { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+        } else {
+            null
+        },
+    )
 }
 
 /** How the graph is zoomed and moved: zoom 1 and no pan show all of it. */
@@ -199,7 +244,8 @@ private val NamedZoom = 56.dp
  * dragged pulls the ones it links with after it. Pinch to zoom, drag elsewhere to look around.
  * Tapping an entry opens it ([onOpen]); the entries [focused] (those on the card) stand out with
  * the ones they link with, while the rest fade back, and the graph moves to keep them above the
- * card. Tapping nothing lets them go ([onClear]).
+ * card. Tapping nothing lets them go ([onClear]). The [root] of a graph around one entry is ringed
+ * and always named.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -208,6 +254,7 @@ private fun EntryGraphView(
     unlinked: Boolean,
     camera: GraphCamera,
     focused: Set<Long>,
+    root: Long?,
     onOpen: (Long) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier,
@@ -359,9 +406,13 @@ private fun EntryGraphView(
                 scopes[id] == Scope.BOOK -> colors.tertiary
                 else -> colors.primary
             }
-            if (id in focused) drawCircle(colors.primary, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+            if (id in focused) {
+                drawCircle(colors.primary, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+            } else if (id == root) {
+                drawCircle(colors.onSurfaceVariant, radius + 4.dp.toPx(), point, style = Stroke(1.5.dp.toPx()))
+            }
             drawCircle(color, radius, point, alpha = if (faded) 0.25f else 1f)
-            val named = if (lit != null) id in lit else everyName || degree >= hub
+            val named = id == root || if (lit != null) id in lit else everyName || degree >= hub
             if (!named || point.x < -labelWidth || point.x > size.width + labelWidth || point.y < -radius - 40 || point.y > size.height + 40) continue
             val label = labels.getOrPut(id) {
                 measurer.measure(
