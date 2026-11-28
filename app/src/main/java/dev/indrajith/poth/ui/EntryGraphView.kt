@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -427,6 +428,11 @@ private val MostZoomed = 160.dp
 /** A unit takes this much of the screen before every entry is named. */
 private val NamedZoom = 56.dp
 
+/** A unit takes this much of the screen before every line shows which way it goes; lit ones always do. */
+private val ArrowZoom = 40.dp
+
+private val ArrowSize = 6.dp
+
 /**
  * The entries as a graph of their [[links]] ([EntryGraph]), moving ([GraphPhysics]): an entry
  * dragged pulls the ones it links with after it. Pinch to zoom, drag elsewhere to look around.
@@ -579,6 +585,21 @@ private fun EntryGraphView(
         val projection = Projection(bounds, size, padding, camera)
         val at = layout.points.keys.associateWith { projection.at(physics.point(it)!!) }
         val line = 1.dp.toPx()
+        fun radius(id: Long) = (3.dp + 1.5.dp * sqrt(layout.degree(id).toFloat())).toPx()
+        val everyArrow = projection.scale >= ArrowZoom.toPx()
+        val arrow = ArrowSize.toPx()
+
+        // A head on the line from [from] at the edge of [to]'s point, if the line is long enough to show it.
+        fun head(from: Offset, to: Offset, toRadius: Float, color: Color) {
+            val along = to - from
+            val length = along.getDistance()
+            if (length < toRadius + arrow * 3) return
+            val unit = along / length
+            val tip = to - unit * (toRadius + 2.dp.toPx())
+            val side = Offset(-unit.y, unit.x) * (arrow * 0.5f)
+            val back = tip - unit * arrow
+            drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(back.x + side.x, back.y + side.y); lineTo(back.x - side.x, back.y - side.y); close() }, color)
+        }
         for (edge in layout.edges) {
             val a = at[edge.a] ?: continue
             val b = at[edge.b] ?: continue
@@ -589,12 +610,17 @@ private fun EntryGraphView(
                 else -> colors.outlineVariant.copy(alpha = 0.3f)
             }
             drawLine(color, a, b, strokeWidth = line)
+            // Which way the link goes: to the entry named in the other's notes.
+            if (everyArrow || (lit != null && edge.a in lit && edge.b in lit)) {
+                if (edge.b in layout.links[edge.a].orEmpty()) head(a, b, radius(edge.b), color)
+                if (edge.a in layout.links[edge.b].orEmpty()) head(b, a, radius(edge.a), color)
+            }
         }
         val everyName = projection.scale >= NamedZoom.toPx()
         val labelWidth = 120.dp.roundToPx()
         for ((id, point) in at) {
             val degree = layout.degree(id)
-            val radius = (3.dp + 1.5.dp * sqrt(degree.toFloat())).toPx()
+            val radius = radius(id)
             val faded = lit != null && id !in lit
             val color = colorOf[id] ?: colors.outline
             if (id in focused) {

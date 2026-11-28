@@ -21,7 +21,8 @@ object EntryGraph {
     /** Where an entry's point goes. One unit is about a line's length between two linked entries. */
     data class Point(val x: Float, val y: Float)
 
-    class Layout(val points: Map<Long, Point>, val edges: List<Edge>) {
+    /** [links]: for each entry, the ones it links to, which way each line goes. */
+    class Layout(val points: Map<Long, Point>, val edges: List<Edge>, val links: Map<Long, Set<Long>> = emptyMap()) {
         /** For each entry, the ones it links to or is linked from. */
         val neighbours: Map<Long, Set<Long>> = HashMap<Long, MutableSet<Long>>().also { map ->
             for (edge in edges) {
@@ -34,8 +35,10 @@ object EntryGraph {
     }
 
     /** The links among [entries], each pair once whichever way it goes; links to other entries are left out. */
-    fun edges(entries: List<Entry>): List<Edge> =
-        EntryLinks.links(entries)
+    fun edges(entries: List<Entry>): List<Edge> = edges(EntryLinks.links(entries))
+
+    private fun edges(links: Map<Long, Set<Long>>): List<Edge> =
+        links
             .flatMap { (from, to) -> to.map { Edge(min(from, it), max(from, it)) } }
             .distinct()
             .sortedWith(compareBy({ it.a }, { it.b }))
@@ -59,11 +62,12 @@ object EntryGraph {
      * come out the same.
      */
     fun layout(entries: List<Entry>, unlinked: Boolean): Layout {
-        val edges = edges(entries)
+        val links = EntryLinks.links(entries)
+        val edges = edges(links)
         val linked = edges.flatMap { listOf(it.a, it.b) }.toSortedSet().toList()
         val points = settle(linked, edges)
         val rest = if (unlinked) entries.filter { it.id !in points }.sortedBy { it.headword.lowercase() }.map { it.id } else emptyList()
-        return Layout(points + ring(rest, points.values), edges)
+        return Layout(points + ring(rest, points.values), edges, links.filterValues { it.isNotEmpty() })
     }
 
     private const val STEPS = 300

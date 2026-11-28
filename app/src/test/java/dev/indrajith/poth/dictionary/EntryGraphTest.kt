@@ -42,6 +42,7 @@ class EntryGraphTest {
         val farthestLinked = (1L..4L).maxOf { layout.points.getValue(it).let { p -> hypot(p.x, p.y) } }
         for (id in listOf(5L, 6L)) assertTrue(layout.points.getValue(id).let { hypot(it.x, it.y) } > farthestLinked)
         assertEquals(setOf(1L, 2L, 4L), layout.neighbours[3L])
+        assertEquals(setOf(1L, 2L), layout.links[3L]) // Holmes names Sir Henry and Mortimer; Watson names him
         assertEquals(0, layout.degree(5))
     }
 
