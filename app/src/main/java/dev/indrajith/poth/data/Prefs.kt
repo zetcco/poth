@@ -29,6 +29,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("graphByBook", false)
         set(value) = sp.edit().putBoolean("graphByBook", value).apply()
 
+    /** The graph's entries are sized by how often the books name them, rather than by their links. */
+    var graphByMentions: Boolean
+        get() = sp.getBoolean("graphByMentions", false)
+        set(value) = sp.edit().putBoolean("graphByMentions", value).apply()
+
     private val _trackingPaused = MutableStateFlow(sp.getBoolean("trackingPaused", false))
 
     /** While true, reading is not recorded at all: pages read are not in the stats. */

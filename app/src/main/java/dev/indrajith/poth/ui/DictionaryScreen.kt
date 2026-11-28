@@ -161,6 +161,7 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit, startAround: Long? = null
             GraphScreen(
                 places = graphPlaces,
                 origins = origins,
+                files = graph.files,
                 prefs = graph.prefs,
                 focused = trail.ids.toSet(),
                 around = graphAround,

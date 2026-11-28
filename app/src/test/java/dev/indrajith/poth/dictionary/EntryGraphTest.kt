@@ -87,4 +87,13 @@ class EntryGraphTest {
         assertEquals(listOf(henry, mortimer, holmes, watson), EntryGraph.around(entries, root = 4, steps = 2))
         assertEquals(listOf(selden), EntryGraph.around(entries, root = 6, steps = 2))
     }
+
+    @Test
+    fun mentionsAreCountedForTheEntriesABookSees() {
+        val inAnother = Entry(7, "Lestrade", scope = Scope.BOOK, scopeId = "other")
+        val onShelf = Entry(8, "Moor", scope = Scope.SHELF, scopeId = "1")
+        val entries = listOf(henry.copy(scopeId = "hound"), watson.copy(scopeId = "hound"), inAnother, onShelf)
+        val texts = sequenceOf("Sir Henry crossed the moor.", "Watson wrote of Sir Henry's moor, and of Lestrade.")
+        assertEquals(mapOf(1L to 2, 4L to 1, 8L to 2), Mentions.count(entries, "hound", texts))
+    }
 }

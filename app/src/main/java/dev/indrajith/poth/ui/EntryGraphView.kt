@@ -91,16 +91,24 @@ import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
 import dev.indrajith.poth.R
 import dev.indrajith.poth.data.Book
+import dev.indrajith.poth.data.BookFiles
 import dev.indrajith.poth.data.Entry
 import dev.indrajith.poth.data.Prefs
 import dev.indrajith.poth.data.Scope
 import dev.indrajith.poth.dictionary.EntryGraph
 import dev.indrajith.poth.dictionary.GraphPhysics
+import dev.indrajith.poth.dictionary.Mentions
+import dev.indrajith.poth.epub.EpubBook
+import dev.indrajith.poth.epub.TextBlock
+import dev.indrajith.poth.reader.OpenBook
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,13 +124,15 @@ class GraphPlace(val key: String, val name: String, val entries: List<Entry>, va
  * that entry and the ones a step or two from it ([onAround] null goes back to the whole place).
  * Searching lights up the entries whose names match. The entries are coloured by kind, or by the
  * book each was first written in ([origins]); tapping a colour in the legend lights up its entries.
- * Tapping an entry opens its card ([onOpen]), which leaves the graph usable above it.
+ * They are sized by their links, or by how often the place's books ([files]) name them. Tapping an
+ * entry opens its card ([onOpen]), which leaves the graph usable above it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GraphScreen(
     places: List<GraphPlace>,
     origins: Map<Long, String>,
+    files: BookFiles,
     prefs: Prefs,
     focused: Set<Long>,
     around: Long?,
@@ -139,6 +149,11 @@ fun GraphScreen(
         ?: places.maxByOrNull { it.entries.size }
     var unlinked by remember { mutableStateOf(prefs.graphUnlinked) }
     var byBook by remember { mutableStateOf(prefs.graphByBook) }
+    var byMentions by remember { mutableStateOf(prefs.graphByMentions) }
+    // Counted once a place's graph is sized by them; until then, sized by links.
+    val mentions = produceState<Map<Long, Int>?>(null, place, byMentions) {
+        value = if (byMentions && place != null) withContext(Dispatchers.Default) { mentions(files, place) } else null
+    }.value
     var showingDisplay by rememberSaveable { mutableStateOf(false) }
     var steps by rememberSaveable { mutableIntStateOf(1) }
     val shown = remember(place, root, steps) {
@@ -258,6 +273,7 @@ fun GraphScreen(
                             root = root?.id,
                             highlighted,
                             colorOf,
+                            mentions,
                             open,
                             onClear,
                             Modifier.fillMaxSize(),
@@ -265,6 +281,14 @@ fun GraphScreen(
                     }
                     // One colour needs no names.
                     if (groups.size > 1) Legend(groups, picked, { picked = it }, Modifier.align(Alignment.BottomStart))
+                    if (byMentions && mentions == null) {
+                        Text(
+                            "Counting mentions…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                        )
+                    }
                 }
             }
         }
@@ -275,6 +299,10 @@ fun GraphScreen(
                 Choice("Colour by", listOf("Kind", "Book written in"), if (byBook) 1 else 0) {
                     byBook = it == 1
                     prefs.graphByBook = byBook
+                }
+                Choice("Size by", listOf("Links", "Mentions in books"), if (byMentions) 1 else 0) {
+                    byMentions = it == 1
+                    prefs.graphByMentions = byMentions
                 }
                 if (root == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,6 +336,34 @@ private fun Choice(label: String, options: List<String>, selected: Int, onSelect
             }
         }
     }
+}
+
+// Mentions already counted: a book's text is long, and read again only once its entries' words change.
+private val mentionCache = HashMap<Pair<String, List<List<String>>>, Map<Long, Int>>()
+
+/** How often [place]'s books name each of its entries. Off the main thread. */
+private suspend fun mentions(files: BookFiles, place: GraphPlace): Map<Long, Int> {
+    val context = currentCoroutineContext()
+    val total = HashMap<Long, Int>()
+    for (book in place.books) {
+        val seen = place.entries.filter { it.scope != Scope.BOOK || it.scopeId == book.id }
+        val key = book.id to seen.map { listOf(it.id.toString()) + it.terms }
+        val counts = synchronized(mentionCache) { mentionCache[key] } ?: try {
+            OpenBook(EpubBook.open(files.of(book.id))).use { open ->
+                val texts = open.readingOrder.asSequence()
+                    .flatMap { spine -> context.ensureActive().let { open.chapter(spine).blocks.asSequence() } }
+                    .filterIsInstance<TextBlock>()
+                    .map { it.text }
+                Mentions.count(seen, book.id, texts)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyMap() // a book that can't be read names nothing
+        }.also { synchronized(mentionCache) { mentionCache[key] = it } }
+        for ((id, n) in counts) total[id] = (total[id] ?: 0) + n
+    }
+    return total
 }
 
 /** Entries drawn in one colour, as the legend names them. */
@@ -441,7 +497,8 @@ private val ArrowSize = 6.dp
  * card. Tapping nothing lets them go ([onClear]). The [root] of a graph around one entry is ringed
  * and always named. While nothing is on the card, the entries [highlighted] (by a search, or a
  * colour picked) stand out instead, and the only one is moved into view. Each entry is in its
- * colour from [colorOf].
+ * colour from [colorOf], and as big as its links make it, or its [mentions] when they are counted;
+ * the biggest are named even zoomed out.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -453,6 +510,7 @@ private fun EntryGraphView(
     root: Long?,
     highlighted: Set<Long>?,
     colorOf: Map<Long, Color>,
+    mentions: Map<Long, Int>?,
     onOpen: (Long) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier,
@@ -506,8 +564,12 @@ private fun EntryGraphView(
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val names = remember(entries) { entries.associate { it.id to it.headword } }
     val labels = remember(entries, labelStyle) { HashMap<Long, TextLayoutResult>() }
-    // The most linked entries are named even zoomed out.
-    val hub = remember(layout) { layout.points.keys.map(layout::degree).sortedDescending().getOrNull(9)?.coerceAtLeast(3) ?: 3 }
+    // How big each entry is; the ten biggest are named even zoomed out.
+    val weight: (Long) -> Int = if (mentions == null) layout::degree else { id -> mentions[id] ?: 0 }
+    val heaviest = remember(layout, mentions) { layout.points.keys.maxOfOrNull(weight)?.coerceAtLeast(1) ?: 1 }
+    val hub = remember(layout, mentions) {
+        layout.points.keys.map(weight).sortedDescending().getOrNull(9)?.coerceAtLeast(if (mentions == null) 3 else 1) ?: Int.MAX_VALUE
+    }
     val lit = when {
         focused.isNotEmpty() -> focused + focused.flatMap { layout.neighbours[it].orEmpty() }
         else -> highlighted
@@ -585,7 +647,11 @@ private fun EntryGraphView(
         val projection = Projection(bounds, size, padding, camera)
         val at = layout.points.keys.associateWith { projection.at(physics.point(it)!!) }
         val line = 1.dp.toPx()
-        fun radius(id: Long) = (3.dp + 1.5.dp * sqrt(layout.degree(id).toFloat())).toPx()
+        fun radius(id: Long) = if (mentions == null) {
+            (3.dp + 1.5.dp * sqrt(layout.degree(id).toFloat())).toPx()
+        } else {
+            (3.dp + 9.dp * sqrt(weight(id).toFloat() / heaviest)).toPx()
+        }
         val everyArrow = projection.scale >= ArrowZoom.toPx()
         val arrow = ArrowSize.toPx()
 
@@ -619,7 +685,6 @@ private fun EntryGraphView(
         val everyName = projection.scale >= NamedZoom.toPx()
         val labelWidth = 120.dp.roundToPx()
         for ((id, point) in at) {
-            val degree = layout.degree(id)
             val radius = radius(id)
             val faded = lit != null && id !in lit
             val color = colorOf[id] ?: colors.outline
@@ -629,7 +694,7 @@ private fun EntryGraphView(
                 drawCircle(colors.onSurfaceVariant, radius + 4.dp.toPx(), point, style = Stroke(1.5.dp.toPx()))
             }
             drawCircle(color, radius, point, alpha = if (faded) 0.25f else 1f)
-            val named = id == root || if (lit != null) id in lit else everyName || degree >= hub
+            val named = id == root || if (lit != null) id in lit else everyName || weight(id) >= hub
             if (!named || point.x < -labelWidth || point.x > size.width + labelWidth || point.y < -radius - 40 || point.y > size.height + 40) continue
             val label = labels.getOrPut(id) {
                 measurer.measure(
