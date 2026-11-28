@@ -101,6 +101,10 @@ import dev.indrajith.poth.dictionary.Mentions
 import dev.indrajith.poth.epub.EpubBook
 import dev.indrajith.poth.epub.TextBlock
 import dev.indrajith.poth.reader.OpenBook
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -108,6 +112,7 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,7 +127,8 @@ class GraphPlace(val key: String, val name: String, val entries: List<Entry>, va
  * The dictionary's links as a graph, one place at a time (chosen by the chips at the top when
  * there is more than one), with or without the entries that link nowhere. With [around], only
  * that entry and the ones a step or two from it ([onAround] null goes back to the whole place).
- * Searching lights up the entries whose names match. The entries are coloured by kind, or by the
+ * Searching lights up the entries whose names match, and playing grows the graph in the order the
+ * entries were written. The entries are coloured by kind, or by the
  * book each was first written in ([origins]); tapping a colour in the legend lights up its entries.
  * They are sized by their links, or by how often the place's books ([files]) name them. Tapping an
  * entry opens its card ([onOpen]), which leaves the graph usable above it.
@@ -155,6 +161,7 @@ fun GraphScreen(
         value = if (byMentions && place != null) withContext(Dispatchers.Default) { mentions(files, place) } else null
     }.value
     var showingDisplay by rememberSaveable { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
     var steps by rememberSaveable { mutableIntStateOf(1) }
     val shown = remember(place, root, steps) {
         if (root == null) place?.entries else place?.entries?.let { EntryGraph.around(it, root.id, steps) }
@@ -225,6 +232,13 @@ fun GraphScreen(
                         ) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Stop searching") }
                     } else {
                         if (camera.moved) TextButton(onClick = { scope.launch { camera.showAll() } }) { Text("Show all") }
+                        IconButton(onClick = { playing = !playing }) {
+                            if (playing) {
+                                Icon(painterResource(R.drawable.ic_stop), contentDescription = "Stop")
+                            } else {
+                                Icon(painterResource(R.drawable.ic_play), contentDescription = "Watch it grow")
+                            }
+                        }
                         IconButton(onClick = { searching = true }) { Icon(painterResource(R.drawable.ic_search), contentDescription = "Find an entry") }
                         IconButton(onClick = { showingDisplay = true }) { Icon(painterResource(R.drawable.ic_tune), contentDescription = "Display") }
                     }
@@ -274,6 +288,8 @@ fun GraphScreen(
                             highlighted,
                             colorOf,
                             mentions,
+                            playing,
+                            onPlayed = { playing = false },
                             open,
                             onClear,
                             Modifier.fillMaxSize(),
@@ -498,7 +514,8 @@ private val ArrowSize = 6.dp
  * and always named. While nothing is on the card, the entries [highlighted] (by a search, or a
  * colour picked) stand out instead, and the only one is moved into view. Each entry is in its
  * colour from [colorOf], and as big as its links make it, or its [mentions] when they are counted;
- * the biggest are named even zoomed out.
+ * the biggest are named even zoomed out. While [playing], the entries come one by one in the order
+ * they were written, each next to one it links with, under the date it was written; then [onPlayed].
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -511,6 +528,8 @@ private fun EntryGraphView(
     highlighted: Set<Long>?,
     colorOf: Map<Long, Color>,
     mentions: Map<Long, Int>?,
+    playing: Boolean,
+    onPlayed: () -> Unit,
     onOpen: (Long) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier,
@@ -531,6 +550,7 @@ private fun EntryGraphView(
     var canvas by remember { mutableStateOf(Size.Zero) }
     val open by rememberUpdatedState(onOpen)
     val clear by rememberUpdatedState(onClear)
+    val played by rememberUpdatedState(onPlayed)
 
     // A step a frame while anything moves; drawing reads the frame, so each one is drawn.
     val physics = remember(layout) { GraphPhysics(layout) }
@@ -544,6 +564,28 @@ private fun EntryGraphView(
             frame++
         } while (moving)
         awake = false
+    }
+
+    // Growing: about 60 ms an entry, from 4 seconds for a few to 12 for many.
+    var newest by remember(physics) { mutableStateOf<Entry?>(null) }
+    LaunchedEffect(physics, playing) {
+        if (!playing) {
+            physics.showAll()
+            newest = null
+            awake = awake || physics.moving
+            return@LaunchedEffect
+        }
+        val order = entries.filter { it.id in layout.points }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+        physics.hideAll()
+        val each = (order.size * 60L).coerceIn(4_000L, 12_000L) / max(1, order.size)
+        for (entry in order) {
+            delay(each)
+            physics.reveal(entry.id)
+            newest = entry
+            awake = true
+        }
+        delay(1_500)
+        played()
     }
 
     // The entry on the card, moved into view above it if it's out of sight or under the card.
@@ -575,140 +617,152 @@ private fun EntryGraphView(
         else -> highlighted
     }
 
-    Canvas(
-        modifier
-            .onSizeChanged { canvas = it.toSize() }
-            .pointerInput(physics) {
-                val reach = 24.dp.toPx()
-                fun nearest(at: Offset): Long? {
-                    val projection = Projection(bounds, size.toSize(), padding, camera)
-                    return layout.points.keys
-                        .mapNotNull { id -> physics.point(id)?.let { id to (projection.at(it) - at).getDistance() } }
-                        .filter { it.second <= reach }
-                        .minByOrNull { it.second }
-                        ?.first
-                }
-                // One finger on an entry drags it; otherwise one moves the graph and two zoom it.
-                // Lifted without moving, it was a tap.
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val under = nearest(down.position)
-                    var holding: Long? = null
-                    var moved = false
-                    var travelled = Offset.Zero
-                    var zoomed = 1f
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.changes.none { it.pressed }) break
-                        if (holding != null && event.changes.size > 1) {
-                            // A second finger: zooming after all.
-                            physics.release()
-                            holding = null
-                        }
-                        val pan = event.calculatePan()
-                        val zoom = event.calculateZoom()
-                        if (!moved) {
-                            travelled += pan
-                            zoomed *= zoom
-                            moved = travelled.getDistance() > viewConfiguration.touchSlop ||
-                                abs(1 - zoomed) * event.calculateCentroidSize(useCurrent = false) > viewConfiguration.touchSlop
-                            if (!moved) continue
-                            // Held only once it moves, so that a tap leaves the graph still.
-                            if (under != null && event.changes.size == 1) {
-                                holding = under
-                                physics.hold(under)
-                                awake = true
+    val date = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
+    Box(modifier) {
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { canvas = it.toSize() }
+                .pointerInput(physics) {
+                    val reach = 24.dp.toPx()
+                    fun nearest(at: Offset): Long? {
+                        val projection = Projection(bounds, size.toSize(), padding, camera)
+                        return layout.points.keys
+                            .mapNotNull { id -> physics.point(id)?.let { id to (projection.at(it) - at).getDistance() } }
+                            .filter { it.second <= reach }
+                            .minByOrNull { it.second }
+                            ?.first
+                    }
+                    // One finger on an entry drags it; otherwise one moves the graph and two zoom it.
+                    // Lifted without moving, it was a tap.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val under = nearest(down.position)
+                        var holding: Long? = null
+                        var moved = false
+                        var travelled = Offset.Zero
+                        var zoomed = 1f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.none { it.pressed }) break
+                            if (holding != null && event.changes.size > 1) {
+                                // A second finger: zooming after all.
+                                physics.release()
+                                holding = null
                             }
+                            val pan = event.calculatePan()
+                            val zoom = event.calculateZoom()
+                            if (!moved) {
+                                travelled += pan
+                                zoomed *= zoom
+                                moved = travelled.getDistance() > viewConfiguration.touchSlop ||
+                                    abs(1 - zoomed) * event.calculateCentroidSize(useCurrent = false) > viewConfiguration.touchSlop
+                                if (!moved) continue
+                                // Held only once it moves, so that a tap leaves the graph still.
+                                if (under != null && event.changes.size == 1) {
+                                    holding = under
+                                    physics.hold(under)
+                                    awake = true
+                                }
+                            }
+                            val area = size.toSize()
+                            if (holding != null) {
+                                val finger = event.changes.first().position
+                                physics.drag(Projection(bounds, area, padding, camera).point(finger))
+                            } else {
+                                val centroid = event.calculateCentroid(useCurrent = false)
+                                val most = max(1f, MostZoomed.toPx() / fitScale(bounds, area, padding))
+                                val zoomTo = (camera.zoom * zoom).coerceIn(1f, most)
+                                // The point under the fingers stays under them.
+                                val middle = Offset(area.width / 2, area.height / 2)
+                                camera.pan = (centroid - middle) - (centroid - middle - camera.pan) * (zoomTo / camera.zoom) + pan
+                                camera.zoom = zoomTo
+                            }
+                            event.changes.forEach { it.consume() }
                         }
-                        val area = size.toSize()
-                        if (holding != null) {
-                            val finger = event.changes.first().position
-                            physics.drag(Projection(bounds, area, padding, camera).point(finger))
-                        } else {
-                            val centroid = event.calculateCentroid(useCurrent = false)
-                            val most = max(1f, MostZoomed.toPx() / fitScale(bounds, area, padding))
-                            val zoomTo = (camera.zoom * zoom).coerceIn(1f, most)
-                            // The point under the fingers stays under them.
-                            val middle = Offset(area.width / 2, area.height / 2)
-                            camera.pan = (centroid - middle) - (centroid - middle - camera.pan) * (zoomTo / camera.zoom) + pan
-                            camera.zoom = zoomTo
+                        if (holding != null) physics.release()
+                        if (!moved) {
+                            if (under != null) open(under) else clear()
                         }
-                        event.changes.forEach { it.consume() }
-                    }
-                    if (holding != null) physics.release()
-                    if (!moved) {
-                        if (under != null) open(under) else clear()
                     }
                 }
+                .semantics { contentDescription = "Links between ${layout.points.size} entries. Tap an entry to open it." },
+        ) {
+            frame // drawn again each frame the graph moves
+            val projection = Projection(bounds, size, padding, camera)
+            val at = layout.points.keys.mapNotNull { id -> physics.point(id)?.let { id to projection.at(it) } }.toMap()
+            val line = 1.dp.toPx()
+            fun radius(id: Long) = if (mentions == null) {
+                (3.dp + 1.5.dp * sqrt(layout.degree(id).toFloat())).toPx()
+            } else {
+                (3.dp + 9.dp * sqrt(weight(id).toFloat() / heaviest)).toPx()
             }
-            .semantics { contentDescription = "Links between ${layout.points.size} entries. Tap an entry to open it." },
-    ) {
-        frame // drawn again each frame the graph moves
-        val projection = Projection(bounds, size, padding, camera)
-        val at = layout.points.keys.associateWith { projection.at(physics.point(it)!!) }
-        val line = 1.dp.toPx()
-        fun radius(id: Long) = if (mentions == null) {
-            (3.dp + 1.5.dp * sqrt(layout.degree(id).toFloat())).toPx()
-        } else {
-            (3.dp + 9.dp * sqrt(weight(id).toFloat() / heaviest)).toPx()
-        }
-        val everyArrow = projection.scale >= ArrowZoom.toPx()
-        val arrow = ArrowSize.toPx()
+            val everyArrow = projection.scale >= ArrowZoom.toPx()
+            val arrow = ArrowSize.toPx()
 
-        // A head on the line from [from] at the edge of [to]'s point, if the line is long enough to show it.
-        fun head(from: Offset, to: Offset, toRadius: Float, color: Color) {
-            val along = to - from
-            val length = along.getDistance()
-            if (length < toRadius + arrow * 3) return
-            val unit = along / length
-            val tip = to - unit * (toRadius + 2.dp.toPx())
-            val side = Offset(-unit.y, unit.x) * (arrow * 0.5f)
-            val back = tip - unit * arrow
-            drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(back.x + side.x, back.y + side.y); lineTo(back.x - side.x, back.y - side.y); close() }, color)
-        }
-        for (edge in layout.edges) {
-            val a = at[edge.a] ?: continue
-            val b = at[edge.b] ?: continue
-            val color = when {
-                lit == null -> colors.outlineVariant
-                edge.a in focused || edge.b in focused -> colors.primary.copy(alpha = 0.8f)
-                edge.a in lit && edge.b in lit -> colors.outline
-                else -> colors.outlineVariant.copy(alpha = 0.3f)
+            // A head on the line from [from] at the edge of [to]'s point, if the line is long enough to show it.
+            fun head(from: Offset, to: Offset, toRadius: Float, color: Color) {
+                val along = to - from
+                val length = along.getDistance()
+                if (length < toRadius + arrow * 3) return
+                val unit = along / length
+                val tip = to - unit * (toRadius + 2.dp.toPx())
+                val side = Offset(-unit.y, unit.x) * (arrow * 0.5f)
+                val back = tip - unit * arrow
+                drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(back.x + side.x, back.y + side.y); lineTo(back.x - side.x, back.y - side.y); close() }, color)
             }
-            drawLine(color, a, b, strokeWidth = line)
-            // Which way the link goes: to the entry named in the other's notes.
-            if (everyArrow || (lit != null && edge.a in lit && edge.b in lit)) {
-                if (edge.b in layout.links[edge.a].orEmpty()) head(a, b, radius(edge.b), color)
-                if (edge.a in layout.links[edge.b].orEmpty()) head(b, a, radius(edge.a), color)
+            for (edge in layout.edges) {
+                val a = at[edge.a] ?: continue
+                val b = at[edge.b] ?: continue
+                val color = when {
+                    lit == null -> colors.outlineVariant
+                    edge.a in focused || edge.b in focused -> colors.primary.copy(alpha = 0.8f)
+                    edge.a in lit && edge.b in lit -> colors.outline
+                    else -> colors.outlineVariant.copy(alpha = 0.3f)
+                }
+                drawLine(color, a, b, strokeWidth = line)
+                // Which way the link goes: to the entry named in the other's notes.
+                if (everyArrow || (lit != null && edge.a in lit && edge.b in lit)) {
+                    if (edge.b in layout.links[edge.a].orEmpty()) head(a, b, radius(edge.b), color)
+                    if (edge.a in layout.links[edge.b].orEmpty()) head(b, a, radius(edge.a), color)
+                }
             }
-        }
-        val everyName = projection.scale >= NamedZoom.toPx()
-        val labelWidth = 120.dp.roundToPx()
-        for ((id, point) in at) {
-            val radius = radius(id)
-            val faded = lit != null && id !in lit
-            val color = colorOf[id] ?: colors.outline
-            if (id in focused) {
-                drawCircle(colors.primary, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
-            } else if (id == root) {
-                drawCircle(colors.onSurfaceVariant, radius + 4.dp.toPx(), point, style = Stroke(1.5.dp.toPx()))
-            }
-            drawCircle(color, radius, point, alpha = if (faded) 0.25f else 1f)
-            val named = id == root || if (lit != null) id in lit else everyName || weight(id) >= hub
-            if (!named || point.x < -labelWidth || point.x > size.width + labelWidth || point.y < -radius - 40 || point.y > size.height + 40) continue
-            val label = labels.getOrPut(id) {
-                measurer.measure(
-                    names[id].orEmpty(),
-                    labelStyle,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 1,
-                    constraints = Constraints(maxWidth = labelWidth),
+            val everyName = projection.scale >= NamedZoom.toPx()
+            val labelWidth = 120.dp.roundToPx()
+            for ((id, point) in at) {
+                val radius = radius(id)
+                val faded = lit != null && id !in lit
+                val color = colorOf[id] ?: colors.outline
+                if (id in focused) {
+                    drawCircle(colors.primary, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+                } else if (id == root) {
+                    drawCircle(colors.onSurfaceVariant, radius + 4.dp.toPx(), point, style = Stroke(1.5.dp.toPx()))
+                }
+                drawCircle(color, radius, point, alpha = if (faded) 0.25f else 1f)
+                val named = id == root || id == newest?.id || if (lit != null) id in lit else everyName || weight(id) >= hub
+                if (!named || point.x < -labelWidth || point.x > size.width + labelWidth || point.y < -radius - 40 || point.y > size.height + 40) continue
+                val label = labels.getOrPut(id) {
+                    measurer.measure(
+                        names[id].orEmpty(),
+                        labelStyle,
+                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 1,
+                        constraints = Constraints(maxWidth = labelWidth),
+                    )
+                }
+                drawText(
+                    label,
+                    color = if (lit != null || id == newest?.id) colors.onSurface else colors.onSurfaceVariant,
+                    topLeft = Offset(point.x - label.size.width / 2f, point.y + radius + 2.dp.toPx()),
                 )
             }
-            drawText(
-                label,
-                color = if (lit != null) colors.onSurface else colors.onSurfaceVariant,
-                topLeft = Offset(point.x - label.size.width / 2f, point.y + radius + 2.dp.toPx()),
+        }
+        newest?.let { entry ->
+            Text(
+                Instant.ofEpochMilli(entry.createdAt).atZone(ZoneId.systemDefault()).format(date),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
             )
         }
     }

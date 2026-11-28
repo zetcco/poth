@@ -96,4 +96,26 @@ class EntryGraphTest {
         val texts = sequenceOf("Sir Henry crossed the moor.", "Watson wrote of Sir Henry's moor, and of Lestrade.")
         assertEquals(mapOf(1L to 2, 4L to 1, 8L to 2), Mentions.count(entries, "hound", texts))
     }
+
+    @Test
+    fun hiddenEntriesComeBackNextToOneTheyLinkWith() {
+        val layout = EntryGraph.layout(listOf(henry, mortimer, holmes, watson, barrymore, selden), unlinked = true)
+        val physics = GraphPhysics(layout, heat = 0.0)
+        val seldenAt = physics.point(6)
+        physics.hideAll()
+        assertEquals(null, physics.point(3))
+
+        physics.reveal(3)
+        physics.reveal(4)
+        val holmes = physics.point(3)!!
+        val watson = physics.point(4)!!
+        assertEquals(0.5f, hypot(watson.x - holmes.x, watson.y - holmes.y), 0.01f)
+        assertEquals(null, physics.point(1))
+        repeat(30) { physics.step() }
+
+        physics.showAll()
+        assertEquals(seldenAt, physics.point(6)) // in the ring, where it was
+        while (physics.step()) Unit
+        for (id in 1L..6L) physics.point(id)!!.let { assertFalse(it.x.isNaN() || it.y.isNaN()) }
+    }
 }
