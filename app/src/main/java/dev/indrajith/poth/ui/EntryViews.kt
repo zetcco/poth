@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,7 +23,10 @@ import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +41,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
@@ -86,6 +91,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,15 +102,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -115,6 +129,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.indrajith.poth.R
 import dev.indrajith.poth.actions.QuickAction
@@ -182,7 +197,8 @@ private data class CardPage(val entries: List<Entry>, val depth: Int, val previo
  * from the first entry closes the card, as a tap above it does. Without [actions] there are no
  * quick actions, without [onAddAnother] no way to add another meaning, and without [onGraph] no
  * way to see an entry's links as a graph (general words are in none). Not [modal], what is above
- * the card stays as it is and can still be used.
+ * the card stays as it is and can still be used. Pulled down by its handle, or past the top of its
+ * notes, the card follows the finger, and closes if let go far enough down.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -228,64 +244,121 @@ fun EntryCard(
             val scroll = rememberScrollState()
             // Each entry followed to starts at its top.
             LaunchedEffect(shown.depth, shown.entries.map(Entry::id)) { scroll.scrollTo(0) }
+            // How far the card is pulled down, in pixels; back to nothing each time it opens.
+            var pulled by remember { mutableFloatStateOf(0f) }
+            var cardHeight by remember { mutableIntStateOf(0) }
+            val scope = rememberCoroutineScope()
+            val flingToClose = with(LocalDensity.current) { 800.dp.toPx() }
+            fun letGo(velocity: Float) {
+                if (pulled > cardHeight / 4f || velocity > flingToClose) {
+                    trail.close()
+                } else {
+                    scope.launch { animate(pulled, 0f) { value, _ -> pulled = value } }
+                }
+            }
+            val pulling = remember {
+                object : NestedScrollConnection {
+                    // Pushed back up before the notes scroll.
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (available.y >= 0 || pulled <= 0f) return Offset.Zero
+                        val used = max(available.y, -pulled)
+                        pulled += used
+                        return Offset(0f, used)
+                    }
+
+                    // Down past the top of the notes: the card comes along.
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (available.y <= 0 || source != NestedScrollSource.UserInput) return Offset.Zero
+                        pulled += available.y
+                        return Offset(0f, available.y)
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        if (pulled <= 0f) return Velocity.Zero
+                        letGo(available.y)
+                        return available
+                    }
+                }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(max = maxCardHeight),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxCardHeight)
+                    .onSizeChanged { cardHeight = it.height }
+                    .graphicsLayer { translationY = pulled }
+                    .nestedScroll(pulling),
             ) {
-                Column(
-                    Modifier
-                        .verticalScroll(scroll)
-                        .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility.only(WindowInsetsSides.Bottom))
-                        .padding(start = 24.dp, end = 12.dp, top = 20.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // Following a link slides the next entry in from the right; going back, from the left.
-                    AnimatedContent(
-                        targetState = shown,
-                        contentKey = { page -> page.depth to page.entries.map(Entry::id) },
-                        transitionSpec = {
-                            val forward = targetState.depth >= initialState.depth
-                            val enter = slideInHorizontally(tween(180)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(180))
-                            val exit = slideOutHorizontally(tween(140)) { if (forward) -it / 4 else it / 4 } + fadeOut(tween(110))
-                            enter togetherWith exit
-                        },
-                        label = "card",
-                    ) { page ->
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (page.previous != null) BackToEntry(page.previous) { trail.back() }
-                            page.entries.forEachIndexed { index, entry ->
-                                if (index > 0) HorizontalDivider(Modifier.padding(end = 12.dp))
-                                EntryView(
-                                    entry,
-                                    scopeLabel(entry),
-                                    linkedFrom = linkedFrom[entry.id].orEmpty(),
-                                    onEdit = { onEdit(entry) },
-                                    onEntryLink = onEntryLink,
-                                    onOpen = { trail.follow(listOf(it.id)) },
-                                    onGraph = onGraph?.takeIf { entry.scope != Scope.LIBRARY }?.let { { it(entry) } },
-                                )
-                            }
-                        }
-                    }
-                    // One row across the card: the quick actions on the left, another meaning on the right.
-                    val first = shown.entries.firstOrNull()
-                    val addAnother = if (first != null && onAddAnother != null) ({ onAddAnother(first) }) else null
-                    if (actions.isNotEmpty() || addAnother != null) {
-                        Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) {
-                                if (actions.isNotEmpty()) {
-                                    QuickActionRow(actions, actionStore, onAction, onConfigureActions, buttonSize = 48.dp, iconSize = 28.dp)
+                Box {
+                    Column(
+                        Modifier
+                            .verticalScroll(scroll)
+                            .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility.only(WindowInsetsSides.Bottom))
+                            .padding(start = 24.dp, end = 12.dp, top = 20.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Following a link slides the next entry in from the right; going back, from the left.
+                        AnimatedContent(
+                            targetState = shown,
+                            contentKey = { page -> page.depth to page.entries.map(Entry::id) },
+                            transitionSpec = {
+                                val forward = targetState.depth >= initialState.depth
+                                val enter = slideInHorizontally(tween(180)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(180))
+                                val exit = slideOutHorizontally(tween(140)) { if (forward) -it / 4 else it / 4 } + fadeOut(tween(110))
+                                enter togetherWith exit
+                            },
+                            label = "card",
+                        ) { page ->
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (page.previous != null) BackToEntry(page.previous) { trail.back() }
+                                page.entries.forEachIndexed { index, entry ->
+                                    if (index > 0) HorizontalDivider(Modifier.padding(end = 12.dp))
+                                    EntryView(
+                                        entry,
+                                        scopeLabel(entry),
+                                        linkedFrom = linkedFrom[entry.id].orEmpty(),
+                                        onEdit = { onEdit(entry) },
+                                        onEntryLink = onEntryLink,
+                                        onOpen = { trail.follow(listOf(it.id)) },
+                                        onGraph = onGraph?.takeIf { entry.scope != Scope.LIBRARY }?.let { { it(entry) } },
+                                    )
                                 }
                             }
-                            if (addAnother != null) {
-                                Labelled("Add another meaning") {
-                                    FilledTonalIconButton(onClick = addAnother) {
-                                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Add another meaning")
+                        }
+                        // One row across the card: the quick actions on the left, another meaning on the right.
+                        val first = shown.entries.firstOrNull()
+                        val addAnother = if (first != null && onAddAnother != null) ({ onAddAnother(first) }) else null
+                        if (actions.isNotEmpty() || addAnother != null) {
+                            Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    if (actions.isNotEmpty()) {
+                                        QuickActionRow(actions, actionStore, onAction, onConfigureActions, buttonSize = 48.dp, iconSize = 28.dp)
+                                    }
+                                }
+                                if (addAnother != null) {
+                                    Labelled("Add another meaning") {
+                                        FilledTonalIconButton(onClick = addAnother) {
+                                            Icon(painterResource(R.drawable.ic_add), contentDescription = "Add another meaning")
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    // The handle, across the top of the card, to pull it down by.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(20.dp)
+                            .draggable(
+                                rememberDraggableState { delta -> pulled = max(0f, pulled + delta) },
+                                Orientation.Vertical,
+                                onDragStopped = { velocity -> letGo(velocity) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(32.dp, 4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
                     }
                 }
             }

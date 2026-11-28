@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -277,7 +278,8 @@ fun GraphScreen(
                 }
             }
             if (place != null && shown != null) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                // Clipped: the graph goes on past its edges, under the chips and the bar.
+                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                     key(place.key, root?.id, steps) {
                         EntryGraphView(
                             shown,
