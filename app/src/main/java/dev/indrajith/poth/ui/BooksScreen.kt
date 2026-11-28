@@ -99,7 +99,8 @@ private val coverCache = HashMap<String, ImageBitmap>()
 /**
  * The library: where reading is (the last book, today, the streak), then the books by shelf as
  * covers with how far through each is. A book held down can be put on a shelf or shared; "Add book" copies
- * an EPUB in from the file picker and opens it.
+ * an EPUB in from the file picker and opens it. The quick actions can be changed from the menu, as
+ * well as from a book.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -118,6 +119,7 @@ fun BooksScreen(graph: Graph, onOpen: (String) -> Unit, onStats: () -> Unit, onD
     var importing by remember { mutableStateOf(false) }
     var shelving by remember { mutableStateOf<Book?>(null) }
     var renaming by remember { mutableStateOf<Shelf?>(null) }
+    var configuringActions by remember { mutableStateOf(false) }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -137,89 +139,99 @@ fun BooksScreen(graph: Graph, onOpen: (String) -> Unit, onStats: () -> Unit, onD
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Poth") },
-                actions = {
-                    IconButton(onClick = onDictionary) { Icon(painterResource(R.drawable.ic_dictionary), contentDescription = "Dictionary") }
-                    IconButton(onClick = onStats) { Icon(painterResource(R.drawable.ic_insights), contentDescription = "Reading stats") }
-                },
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { if (!importing) pick.launch(arrayOf(EPUB_MIME)) },
-                icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
-                text = { Text("Add book") },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
-        if (books.isEmpty() && !importing) {
-            Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "No books yet. Add an EPUB from your phone.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            return@Scaffold
-        }
-
-        // Shelves in name order, then the books on none; in a shelf, by series number, then title.
-        val sections = remember(books, shelfOf) {
-            val order = compareBy<Book>({ it.seriesIndex ?: Double.MAX_VALUE }, { it.title.lowercase() })
-            val onShelves = books.filter { it.id in shelfOf }.groupBy { shelfOf.getValue(it.id) }
-                .toSortedMap(compareBy { it.name.lowercase() })
-                .map { (shelf, list) -> shelf to list.sortedWith(order) }
-            val loose = books.filter { it.id !in shelfOf }.sortedWith(order)
-            onShelves + if (loose.isEmpty()) emptyList() else listOf(null to loose)
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(104.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 4.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            if (importing) {
-                item(span = { GridItemSpan(maxLineSpan) }) { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
-            }
-            val last = books.firstOrNull { it.openedAt != null }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                SummaryCard(graph, last, summary, onOpen = onOpen, onStats = onStats)
-            }
-            for ((shelf, list) in sections) {
-                // With no shelves at all, the books need no heading.
-                if (shelf != null || sections.size > 1) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "shelf-${shelf?.id}") {
-                        ShelfHeader(shelf?.name ?: "Not on a shelf", list.size, onRename = shelf?.let { { renaming = it } })
-                    }
-                }
-                items(list, key = { it.id }) { book ->
-                    BookTile(
-                        graph = graph,
-                        book = book,
-                        shelf = shelfOf[book.id],
-                        onOpen = { onOpen(book.id) },
-                        onShelve = { shelving = book },
-                        onTakeOff = { graph.scope.launch(Dispatchers.IO) { graph.shelves.takeOff(book.id) } },
-                        onShare = {
-                            scope.launch {
-                                val uri = withContext(Dispatchers.IO) { shareable(context, graph.files, book) }
-                                val send = Intent(Intent.ACTION_SEND)
-                                    .setType(EPUB_MIME)
-                                    .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                send.clipData = ClipData.newRawUri(null, uri)
-                                context.startActivity(Intent.createChooser(send, null))
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Poth") },
+                    actions = {
+                        IconButton(onClick = onDictionary) { Icon(painterResource(R.drawable.ic_dictionary), contentDescription = "Dictionary") }
+                        IconButton(onClick = onStats) { Icon(painterResource(R.drawable.ic_insights), contentDescription = "Reading stats") }
+                        Box {
+                            var menu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), contentDescription = "More") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Quick actions") }, onClick = { menu = false; configuringActions = true })
                             }
-                        },
+                        }
+                    },
+                )
+            },
+            floatingActionButton = {
+                ExtendedFloatingActionButton(
+                    onClick = { if (!importing) pick.launch(arrayOf(EPUB_MIME)) },
+                    icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
+                    text = { Text("Add book") },
+                )
+            },
+            snackbarHost = { SnackbarHost(snackbar) },
+        ) { padding ->
+            if (books.isEmpty() && !importing) {
+                Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "No books yet. Add an EPUB from your phone.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                 }
+                return@Scaffold
+            }
+
+            // Shelves in name order, then the books on none; in a shelf, by series number, then title.
+            val sections = remember(books, shelfOf) {
+                val order = compareBy<Book>({ it.seriesIndex ?: Double.MAX_VALUE }, { it.title.lowercase() })
+                val onShelves = books.filter { it.id in shelfOf }.groupBy { shelfOf.getValue(it.id) }
+                    .toSortedMap(compareBy { it.name.lowercase() })
+                    .map { (shelf, list) -> shelf to list.sortedWith(order) }
+                val loose = books.filter { it.id !in shelfOf }.sortedWith(order)
+                onShelves + if (loose.isEmpty()) emptyList() else listOf(null to loose)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(104.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 4.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                if (importing) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+                val last = books.firstOrNull { it.openedAt != null }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    SummaryCard(graph, last, summary, onOpen = onOpen, onStats = onStats)
+                }
+                for ((shelf, list) in sections) {
+                    // With no shelves at all, the books need no heading.
+                    if (shelf != null || sections.size > 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf-${shelf?.id}") {
+                            ShelfHeader(shelf?.name ?: "Not on a shelf", list.size, onRename = shelf?.let { { renaming = it } })
+                        }
+                    }
+                    items(list, key = { it.id }) { book ->
+                        BookTile(
+                            graph = graph,
+                            book = book,
+                            shelf = shelfOf[book.id],
+                            onOpen = { onOpen(book.id) },
+                            onShelve = { shelving = book },
+                            onTakeOff = { graph.scope.launch(Dispatchers.IO) { graph.shelves.takeOff(book.id) } },
+                            onShare = {
+                                scope.launch {
+                                    val uri = withContext(Dispatchers.IO) { shareable(context, graph.files, book) }
+                                    val send = Intent(Intent.ACTION_SEND)
+                                        .setType(EPUB_MIME)
+                                        .putExtra(Intent.EXTRA_STREAM, uri)
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    send.clipData = ClipData.newRawUri(null, uri)
+                                    context.startActivity(Intent.createChooser(send, null))
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
+        QuickActionsPanel(open = configuringActions, store = graph.quickActions, onClose = { configuringActions = false })
     }
 
     shelving?.let { book ->
