@@ -52,4 +52,29 @@ class EntryGraphTest {
         assertEquals(first, EntryGraph.layout(entries.reversed(), unlinked = true).points)
         assertEquals(setOf(1L, 2L, 3L, 4L), EntryGraph.layout(entries, unlinked = false).points.keys)
     }
+
+    @Test
+    fun aDraggedEntryPullsItsLinksAfterItAndAllSettle() {
+        val layout = EntryGraph.layout(listOf(henry, mortimer, holmes, watson, barrymore, selden), unlinked = true)
+        val physics = GraphPhysics(layout, heat = 0.0)
+        assertFalse(physics.moving)
+        val watsonAt = physics.point(4)!!
+        val seldenAt = physics.point(6)!!
+        val holmesFrom = physics.point(3)!!
+
+        physics.hold(4)
+        repeat(60) { frame ->
+            physics.drag(EntryGraph.Point(watsonAt.x + 5f * (frame + 1) / 60, watsonAt.y))
+            physics.step()
+        }
+        assertTrue(physics.point(3)!!.x > holmesFrom.x + 1) // Holmes, linked to Watson, came along
+        assertEquals(seldenAt, physics.point(6)) // linked to nothing, Selden stayed put
+
+        physics.release()
+        var frames = 0
+        while (physics.step()) frames++
+        assertTrue(frames in 1..600)
+        assertFalse(physics.moving)
+        for (id in 1L..6L) physics.point(id)!!.let { assertFalse(it.x.isNaN() || it.y.isNaN()) }
+    }
 }

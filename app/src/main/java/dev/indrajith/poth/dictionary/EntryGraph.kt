@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 /**
  * The entries of one place as a web: a point for each entry and a line for each [[link]]
  * between two of them, laid out so that linked entries sit together. Plain Kotlin: the layout
- * is worked out once, off the main thread, and the screen only draws it.
+ * is worked out once, off the main thread; [GraphPhysics] moves it from there.
  */
 object EntryGraph {
     /** Entries [a] and [b] (the smaller ID first) link to each other, one way or both. */
@@ -59,7 +59,7 @@ object EntryGraph {
     // Pulls every point towards the middle, so groups that don't link to the rest stay near it.
     private const val GRAVITY = 1.0
 
-    private val GOLDEN_ANGLE = PI * (3 - sqrt(5.0))
+    internal val GOLDEN_ANGLE = PI * (3 - sqrt(5.0))
 
     /** Fruchterman and Reingold's forces, cooling so that points move less each step. */
     private fun settle(ids: List<Long>, edges: List<Edge>): Map<Long, Point> {
@@ -72,41 +72,12 @@ object EntryGraph {
         val y = DoubleArray(n) { sqrt(it + 0.5) * sin(it * GOLDEN_ANGLE) }
         val dx = DoubleArray(n)
         val dy = DoubleArray(n)
+        val acting = BooleanArray(n) { true }
         val hottest = sqrt(n.toDouble())
         for (step in 0 until STEPS) {
-            dx.fill(0.0)
-            dy.fill(0.0)
-            // Apart: 1/d for every pair.
-            for (i in 0 until n) {
-                for (j in i + 1 until n) {
-                    var ex = x[i] - x[j]
-                    var ey = y[i] - y[j]
-                    var d2 = ex * ex + ey * ey
-                    if (d2 < 1e-4) {
-                        ex = 0.01
-                        ey = 0.01 * (j - i)
-                        d2 = ex * ex + ey * ey
-                    }
-                    dx[i] += ex / d2
-                    dy[i] += ey / d2
-                    dx[j] -= ex / d2
-                    dy[j] -= ey / d2
-                }
-            }
-            // Together: d² along each line, so linked points settle about one unit apart.
-            for ((i, j) in links) {
-                val ex = x[i] - x[j]
-                val ey = y[i] - y[j]
-                val d = hypot(ex, ey)
-                dx[i] -= ex * d
-                dy[i] -= ey * d
-                dx[j] += ex * d
-                dy[j] += ey * d
-            }
+            forces(x, y, links, acting, dx, dy)
             val heat = hottest * (1 - step.toDouble() / STEPS)
             for (i in 0 until n) {
-                dx[i] -= GRAVITY * x[i]
-                dy[i] -= GRAVITY * y[i]
                 val d = hypot(dx[i], dy[i])
                 if (d > 0) {
                     val move = min(d, heat)
@@ -116,6 +87,51 @@ object EntryGraph {
             }
         }
         return ids.withIndex().associate { (i, id) -> id to Point(x[i].toFloat(), y[i].toFloat()) }
+    }
+
+    /**
+     * The forces on each point [acting] into [dx] and [dy]: pushed apart from every other, pulled
+     * together along each of [links], and towards the middle. The others feel nothing.
+     */
+    internal fun forces(x: DoubleArray, y: DoubleArray, links: List<Pair<Int, Int>>, acting: BooleanArray, dx: DoubleArray, dy: DoubleArray) {
+        val n = x.size
+        dx.fill(0.0)
+        dy.fill(0.0)
+        // Apart: 1/d for every pair.
+        for (i in 0 until n) {
+            if (!acting[i]) continue
+            for (j in i + 1 until n) {
+                if (!acting[j]) continue
+                var ex = x[i] - x[j]
+                var ey = y[i] - y[j]
+                var d2 = ex * ex + ey * ey
+                if (d2 < 1e-4) {
+                    ex = 0.01
+                    ey = 0.01 * (j - i)
+                    d2 = ex * ex + ey * ey
+                }
+                dx[i] += ex / d2
+                dy[i] += ey / d2
+                dx[j] -= ex / d2
+                dy[j] -= ey / d2
+            }
+        }
+        // Together: d² along each line, so linked points settle about one unit apart.
+        for ((i, j) in links) {
+            if (!acting[i] || !acting[j]) continue
+            val ex = x[i] - x[j]
+            val ey = y[i] - y[j]
+            val d = hypot(ex, ey)
+            dx[i] -= ex * d
+            dy[i] -= ey * d
+            dx[j] += ex * d
+            dy[j] += ey * d
+        }
+        for (i in 0 until n) {
+            if (!acting[i]) continue
+            dx[i] -= GRAVITY * x[i]
+            dy[i] -= GRAVITY * y[i]
+        }
     }
 
     private const val RING_GAP = 1.2f

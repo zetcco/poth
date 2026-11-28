@@ -3,8 +3,12 @@ package dev.indrajith.poth.ui
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +37,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -40,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -65,7 +71,8 @@ import dev.indrajith.poth.R
 import dev.indrajith.poth.data.Entry
 import dev.indrajith.poth.data.Scope
 import dev.indrajith.poth.dictionary.EntryGraph
-import kotlin.math.hypot
+import dev.indrajith.poth.dictionary.GraphPhysics
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -170,6 +177,12 @@ private class Projection(bounds: Rect, private val size: Size, padding: Float, c
         size.width / 2 + pan.x + (point.x - middle.x) * scale,
         size.height / 2 + pan.y + (point.y - middle.y) * scale,
     )
+
+    /** The point of the layout at [offset] on the canvas. */
+    fun point(offset: Offset) = EntryGraph.Point(
+        middle.x + (offset.x - size.width / 2 - pan.x) / scale,
+        middle.y + (offset.y - size.height / 2 - pan.y) / scale,
+    )
 }
 
 private fun fitScale(bounds: Rect, size: Size, padding: Float) =
@@ -182,10 +195,11 @@ private val MostZoomed = 160.dp
 private val NamedZoom = 56.dp
 
 /**
- * The entries as a graph of their [[links]] ([EntryGraph]): pinch to zoom, drag to look
- * around. Tapping an entry opens it ([onOpen]); the entries [focused] (those on the card) stand
- * out with the ones they link with, while the rest fade back, and the graph moves to keep them
- * above the card. Tapping nothing lets them go ([onClear]).
+ * The entries as a graph of their [[links]] ([EntryGraph]), moving ([GraphPhysics]): an entry
+ * dragged pulls the ones it links with after it. Pinch to zoom, drag elsewhere to look around.
+ * Tapping an entry opens it ([onOpen]); the entries [focused] (those on the card) stand out with
+ * the ones they link with, while the rest fade back, and the graph moves to keep them above the
+ * card. Tapping nothing lets them go ([onClear]).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -215,10 +229,24 @@ private fun EntryGraphView(
     val open by rememberUpdatedState(onOpen)
     val clear by rememberUpdatedState(onClear)
 
+    // A step a frame while anything moves; drawing reads the frame, so each one is drawn.
+    val physics = remember(layout) { GraphPhysics(layout) }
+    var frame by remember(physics) { mutableIntStateOf(0) }
+    var awake by remember(physics) { mutableStateOf(true) }
+    LaunchedEffect(physics, awake) {
+        if (!awake) return@LaunchedEffect
+        do {
+            withFrameNanos {}
+            val moving = physics.step()
+            frame++
+        } while (moving)
+        awake = false
+    }
+
     // The entry on the card, moved into view above it if it's out of sight or under the card.
     val target = focused.firstOrNull { it in layout.points }
     LaunchedEffect(target, layout) {
-        val point = layout.points[target] ?: return@LaunchedEffect
+        val point = physics.point(target ?: return@LaunchedEffect) ?: return@LaunchedEffect
         if (canvas == Size.Zero) return@LaunchedEffect
         val at = Projection(bounds, canvas, padding, camera).at(point)
         val clearOfCard = Rect(padding, padding, canvas.width - padding, canvas.height * 0.35f)
@@ -241,32 +269,74 @@ private fun EntryGraphView(
     Canvas(
         modifier
             .onSizeChanged { canvas = it.toSize() }
-            .pointerInput(layout) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val area = size.toSize()
-                    val most = max(1f, MostZoomed.toPx() / fitScale(bounds, area, padding))
-                    val zoomed = (camera.zoom * zoom).coerceIn(1f, most)
-                    // The point under the fingers stays under them.
-                    val middle = Offset(area.width / 2, area.height / 2)
-                    camera.pan = (centroid - middle) - (centroid - middle - camera.pan) * (zoomed / camera.zoom) + pan
-                    camera.zoom = zoomed
-                }
-            }
-            .pointerInput(layout) {
-                detectTapGestures { tap ->
+            .pointerInput(physics) {
+                val reach = 24.dp.toPx()
+                fun nearest(at: Offset): Long? {
                     val projection = Projection(bounds, size.toSize(), padding, camera)
-                    val reach = 24.dp.toPx()
-                    val hit = layout.points
-                        .map { (id, point) -> id to projection.at(point).let { hypot(it.x - tap.x, it.y - tap.y) } }
+                    return layout.points.keys
+                        .mapNotNull { id -> physics.point(id)?.let { id to (projection.at(it) - at).getDistance() } }
                         .filter { it.second <= reach }
                         .minByOrNull { it.second }
-                    if (hit != null) open(hit.first) else clear()
+                        ?.first
+                }
+                // One finger on an entry drags it; otherwise one moves the graph and two zoom it.
+                // Lifted without moving, it was a tap.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val under = nearest(down.position)
+                    var holding: Long? = null
+                    var moved = false
+                    var travelled = Offset.Zero
+                    var zoomed = 1f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.none { it.pressed }) break
+                        if (holding != null && event.changes.size > 1) {
+                            // A second finger: zooming after all.
+                            physics.release()
+                            holding = null
+                        }
+                        val pan = event.calculatePan()
+                        val zoom = event.calculateZoom()
+                        if (!moved) {
+                            travelled += pan
+                            zoomed *= zoom
+                            moved = travelled.getDistance() > viewConfiguration.touchSlop ||
+                                abs(1 - zoomed) * event.calculateCentroidSize(useCurrent = false) > viewConfiguration.touchSlop
+                            if (!moved) continue
+                            // Held only once it moves, so that a tap leaves the graph still.
+                            if (under != null && event.changes.size == 1) {
+                                holding = under
+                                physics.hold(under)
+                                awake = true
+                            }
+                        }
+                        val area = size.toSize()
+                        if (holding != null) {
+                            val finger = event.changes.first().position
+                            physics.drag(Projection(bounds, area, padding, camera).point(finger))
+                        } else {
+                            val centroid = event.calculateCentroid(useCurrent = false)
+                            val most = max(1f, MostZoomed.toPx() / fitScale(bounds, area, padding))
+                            val zoomTo = (camera.zoom * zoom).coerceIn(1f, most)
+                            // The point under the fingers stays under them.
+                            val middle = Offset(area.width / 2, area.height / 2)
+                            camera.pan = (centroid - middle) - (centroid - middle - camera.pan) * (zoomTo / camera.zoom) + pan
+                            camera.zoom = zoomTo
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                    if (holding != null) physics.release()
+                    if (!moved) {
+                        if (under != null) open(under) else clear()
+                    }
                 }
             }
             .semantics { contentDescription = "Links between ${layout.points.size} entries. Tap an entry to open it." },
     ) {
+        frame // drawn again each frame the graph moves
         val projection = Projection(bounds, size, padding, camera)
-        val at = layout.points.mapValues { projection.at(it.value) }
+        val at = layout.points.keys.associateWith { projection.at(physics.point(it)!!) }
         val line = 1.dp.toPx()
         for (edge in layout.edges) {
             val a = at[edge.a] ?: continue
