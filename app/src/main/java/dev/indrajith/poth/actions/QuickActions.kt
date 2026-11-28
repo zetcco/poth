@@ -56,7 +56,7 @@ class QuickActions(private val context: Context) {
         }
     }
 
-    /** Hands [text] to [action]'s app. False if that app is gone. */
+    /** Hands [text] to [action]'s app, opened beside [from] in split screen. False if that app is gone. */
     fun launch(from: Context, action: QuickAction, text: String): Boolean {
         val intent = when (action.kind) {
             ActionKind.SHARE -> shareIntent().putExtra(Intent.EXTRA_TEXT, text)
@@ -70,6 +70,9 @@ class QuickActions(private val context: Context) {
         if (pkg != null && action.kind != ActionKind.SHEET) {
             if (action.activity != null) intent.setClassName(pkg, action.activity) else intent.setPackage(pkg)
         }
+        // Beside the book in split screen, so it stays open; an app that can't share the screen
+        // opens over it. The share sheet is left as it is: what it opens is picked in it.
+        if (action.kind != ActionKind.SHEET) intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             from.startActivity(intent)
             true
