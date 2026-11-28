@@ -95,6 +95,7 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit, startAround: Long? = null
     val loaded by produceState<Listing?>(null, changes) { value = withContext(Dispatchers.IO) { Listing(dictionary.all()) } }
     val shelves by produceState(emptyList<Shelf>(), shelfChanges) { value = withContext(Dispatchers.IO) { graph.shelves.all() } }
     val shelfOf by produceState(emptyMap<String, Shelf>(), shelfChanges) { value = withContext(Dispatchers.IO) { graph.shelves.byBook() } }
+    val origins by produceState(emptyMap<Long, String>(), changes) { value = withContext(Dispatchers.IO) { dictionary.origins() } }
     val entries = loaded?.entries.orEmpty()
     val previews = loaded?.previews.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
@@ -143,7 +144,8 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit, startAround: Long? = null
             .map { (key, placed) ->
                 val (kind, id) = key.split(':', limit = 2)
                 val name = if (kind == "shelf") shelves.firstOrNull { it.id.toString() == id }?.name ?: "A shelf" else books.firstOrNull { it.id == id }?.title ?: "A book"
-                GraphPlace(key, name, placed)
+                val inPlace = if (kind == "shelf") books.filter { shelfOf[it.id]?.id.toString() == id } else books.filter { it.id == id }
+                GraphPlace(key, name, placed, inPlace.sortedWith(compareBy({ it.seriesIndex ?: Double.MAX_VALUE }, { it.title.lowercase() })))
             }
             .sortedBy { it.name.lowercase() }
     }
@@ -158,6 +160,8 @@ fun DictionaryScreen(graph: Graph, onBack: () -> Unit, startAround: Long? = null
         if (showingGraph) {
             GraphScreen(
                 places = graphPlaces,
+                origins = origins,
+                prefs = graph.prefs,
                 focused = trail.ids.toSet(),
                 around = graphAround,
                 onAround = { graphAround = it },

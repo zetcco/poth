@@ -19,6 +19,16 @@ class Prefs(context: Context) {
         get() = sp.getLong("speedSince", 0)
         set(value) = sp.edit().putLong("speedSince", value).apply()
 
+    /** The dictionary's graph shows the entries that link nowhere, in a ring around the rest. */
+    var graphUnlinked: Boolean
+        get() = sp.getBoolean("graphUnlinked", true)
+        set(value) = sp.edit().putBoolean("graphUnlinked", value).apply()
+
+    /** The graph's entries are coloured by the book each was written in, rather than by its kind. */
+    var graphByBook: Boolean
+        get() = sp.getBoolean("graphByBook", false)
+        set(value) = sp.edit().putBoolean("graphByBook", value).apply()
+
     private val _trackingPaused = MutableStateFlow(sp.getBoolean("trackingPaused", false))
 
     /** While true, reading is not recorded at all: pages read are not in the stats. */

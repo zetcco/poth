@@ -62,6 +62,12 @@ class Dictionary(private val db: PothDatabase, private val now: () -> Long = Sys
         null,
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toEntry()) } }
 
+    /** The book each entry was first saved from, for the entries ever saved while reading. */
+    fun origins(): Map<Long, String> = db.readableDatabase.rawQuery(
+        "SELECT entry_id, book_id FROM entry_revisions WHERE book_id IS NOT NULL ORDER BY saved_at DESC, id DESC",
+        null,
+    ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getString(1)) } } // the first saved, put last
+
     /** Adds or updates [entry] and keeps this version of it. Returns it as saved. */
     fun save(entry: Entry, origin: Origin?): Entry {
         val at = now()

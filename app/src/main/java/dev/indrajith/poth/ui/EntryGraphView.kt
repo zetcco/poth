@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -19,9 +20,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -32,7 +36,12 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -80,7 +89,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
 import dev.indrajith.poth.R
+import dev.indrajith.poth.data.Book
 import dev.indrajith.poth.data.Entry
+import dev.indrajith.poth.data.Prefs
 import dev.indrajith.poth.data.Scope
 import dev.indrajith.poth.dictionary.EntryGraph
 import dev.indrajith.poth.dictionary.GraphPhysics
@@ -92,20 +103,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A place whose entries make one graph: a shelf, with its books' entries too, or a book on no shelf. */
-class GraphPlace(val key: String, val name: String, val entries: List<Entry>)
+/**
+ * A place whose entries make one graph: a shelf, with its books' entries too, or a book on no
+ * shelf. Its [books] in reading order.
+ */
+class GraphPlace(val key: String, val name: String, val entries: List<Entry>, val books: List<Book>)
 
 /**
  * The dictionary's links as a graph, one place at a time (chosen by the chips at the top when
  * there is more than one), with or without the entries that link nowhere. With [around], only
  * that entry and the ones a step or two from it ([onAround] null goes back to the whole place).
- * Searching lights up the entries whose names match. Tapping an entry opens its card ([onOpen]),
- * which leaves the graph usable above it.
+ * Searching lights up the entries whose names match. The entries are coloured by kind, or by the
+ * book each was first written in ([origins]); tapping a colour in the legend lights up its entries.
+ * Tapping an entry opens its card ([onOpen]), which leaves the graph usable above it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GraphScreen(
     places: List<GraphPlace>,
+    origins: Map<Long, String>,
+    prefs: Prefs,
     focused: Set<Long>,
     around: Long?,
     onAround: (Long?) -> Unit,
@@ -119,7 +136,9 @@ fun GraphScreen(
     val place = places.firstOrNull { place -> root != null && root in place.entries }
         ?: places.firstOrNull { it.key == placeKey }
         ?: places.maxByOrNull { it.entries.size }
-    var unlinked by rememberSaveable { mutableStateOf(true) }
+    var unlinked by remember { mutableStateOf(prefs.graphUnlinked) }
+    var byBook by remember { mutableStateOf(prefs.graphByBook) }
+    var showingDisplay by rememberSaveable { mutableStateOf(false) }
     var steps by rememberSaveable { mutableIntStateOf(1) }
     val shown = remember(place, root, steps) {
         if (root == null) place?.entries else place?.entries?.let { EntryGraph.around(it, root.id, steps) }
@@ -133,6 +152,13 @@ fun GraphScreen(
             shown.orEmpty().filter { entry -> entry.terms.any { it.contains(q, ignoreCase = true) } }.map { it.id }.toSet()
         }
     }
+    val colors = MaterialTheme.colorScheme
+    val groups = remember(place, shown, byBook, origins, colors) {
+        if (place == null || shown == null) emptyList() else groups(shown, byBook, place, origins, colors)
+    }
+    var picked by remember(groups) { mutableStateOf<GraphGroup?>(null) }
+    val highlighted = matched ?: picked?.ids
+    val colorOf = remember(groups) { groups.flatMap { group -> group.ids.map { it to group.color } }.toMap() }
     // The keyboard goes before a card comes up, which it would cover.
     val focus = LocalFocusManager.current
     val open: (Long) -> Unit = { id ->
@@ -184,6 +210,7 @@ fun GraphScreen(
                     } else {
                         if (camera.moved) TextButton(onClick = { scope.launch { camera.showAll() } }) { Text("Show all") }
                         IconButton(onClick = { searching = true }) { Icon(painterResource(R.drawable.ic_search), contentDescription = "Find an entry") }
+                        IconButton(onClick = { showingDisplay = true }) { Icon(painterResource(R.drawable.ic_tune), contentDescription = "Display") }
                     }
                 },
             )
@@ -217,24 +244,123 @@ fun GraphScreen(
                             )
                         }
                     }
-                    Toggle("Unlinked", unlinked) { unlinked = !unlinked }
                 }
             }
             if (place != null && shown != null) {
-                key(place.key, root?.id, steps) {
-                    EntryGraphView(
-                        shown,
-                        unlinked = unlinked || root != null,
-                        camera,
-                        focused,
-                        root = root?.id,
-                        matched,
-                        open,
-                        onClear,
-                        Modifier.weight(1f).fillMaxWidth(),
-                    )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    key(place.key, root?.id, steps) {
+                        EntryGraphView(
+                            shown,
+                            unlinked = unlinked || root != null,
+                            camera,
+                            focused,
+                            root = root?.id,
+                            highlighted,
+                            colorOf,
+                            open,
+                            onClear,
+                            Modifier.fillMaxSize(),
+                        )
+                    }
+                    // One colour needs no names.
+                    if (groups.size > 1) Legend(groups, picked, { picked = it }, Modifier.align(Alignment.BottomStart))
                 }
             }
+        }
+    }
+    if (showingDisplay) {
+        ModalBottomSheet(onDismissRequest = { showingDisplay = false }) {
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Choice("Colour by", listOf("Kind", "Book written in"), if (byBook) 1 else 0) {
+                    byBook = it == 1
+                    prefs.graphByBook = byBook
+                }
+                if (root == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Entries that link nowhere", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            unlinked,
+                            {
+                                unlinked = it
+                                prefs.graphUnlinked = it
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A setting with a few [options], one of them [selected]. */
+@Composable
+private fun Choice(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { i, option ->
+                SegmentedButton(
+                    selected = i == selected,
+                    onClick = { onSelect(i) },
+                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                ) { Text(option, maxLines = 1) }
+            }
+        }
+    }
+}
+
+/** Entries drawn in one colour, as the legend names them. */
+private class GraphGroup(val name: String, val color: Color, val ids: Set<Long>)
+
+/**
+ * Three books' colours that can be told apart with any colour vision, against poth's black,
+ * every pair of them (any two points of a graph can be side by side); a fourth would be too
+ * like one of these.
+ */
+private val BookColors = listOf(Color(0xFF3987E5), Color(0xFFD95926), Color(0xFF199E70))
+
+/**
+ * [entries] in colours: by the book each was first written in, each of the first three of
+ * [place]'s books its own and the rest together; or by kind, those for the whole shelf and those
+ * for one book.
+ */
+private fun groups(entries: List<Entry>, byBook: Boolean, place: GraphPlace, origins: Map<Long, String>, colors: ColorScheme): List<GraphGroup> {
+    if (!byBook) {
+        return listOf(
+            GraphGroup("Whole shelf", colors.primary, entries.filter { it.scope == Scope.SHELF }.map { it.id }.toSet()),
+            GraphGroup("One book", colors.tertiary, entries.filter { it.scope != Scope.SHELF }.map { it.id }.toSet()),
+        ).filter { it.ids.isNotEmpty() }
+    }
+    val coloured = place.books.take(BookColors.size)
+    val own = coloured.mapIndexed { i, book ->
+        val title = book.title.replace(Regex("""\s*\([^)]*\)$"""), "").ifEmpty { book.title }
+        GraphGroup(title, BookColors[i], entries.filter { origins[it.id] == book.id }.map { it.id }.toSet())
+    }
+    val rest = entries.filter { entry -> coloured.none { it.id == origins[entry.id] } }
+    val restName = when {
+        rest.all { origins[it.id] == null } -> "Written in the dictionary"
+        rest.all { origins[it.id] != null } -> "Other books"
+        else -> "Others"
+    }
+    return (own + GraphGroup(restName, colors.outline, rest.map { it.id }.toSet())).filter { it.ids.isNotEmpty() }
+}
+
+/** The colours' names, each a chip that lights up its entries, [picked] or not. */
+@Composable
+private fun Legend(groups: List<GraphGroup>, picked: GraphGroup?, onPick: (GraphGroup?) -> Unit, modifier: Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (group in groups) {
+            FilterChip(
+                selected = group == picked,
+                onClick = { onPick(if (group == picked) null else group) },
+                label = { Text(group.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp)) },
+                leadingIcon = { Box(Modifier.size(10.dp).background(group.color, CircleShape)) },
+                // Solid, so the lines don't show through.
+                colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
         }
     }
 }
@@ -307,8 +433,9 @@ private val NamedZoom = 56.dp
  * Tapping an entry opens it ([onOpen]); the entries [focused] (those on the card) stand out with
  * the ones they link with, while the rest fade back, and the graph moves to keep them above the
  * card. Tapping nothing lets them go ([onClear]). The [root] of a graph around one entry is ringed
- * and always named. While nothing is on the card, the entries [matched] by a search stand out
- * instead, and the only one is moved into view.
+ * and always named. While nothing is on the card, the entries [highlighted] (by a search, or a
+ * colour picked) stand out instead, and the only one is moved into view. Each entry is in its
+ * colour from [colorOf].
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -318,7 +445,8 @@ private fun EntryGraphView(
     camera: GraphCamera,
     focused: Set<Long>,
     root: Long?,
-    matched: Set<Long>?,
+    highlighted: Set<Long>?,
+    colorOf: Map<Long, Color>,
     onOpen: (Long) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier,
@@ -355,7 +483,7 @@ private fun EntryGraphView(
     }
 
     // The entry on the card, moved into view above it if it's out of sight or under the card.
-    val target = focused.firstOrNull { it in layout.points } ?: matched?.singleOrNull()
+    val target = focused.firstOrNull { it in layout.points } ?: highlighted?.singleOrNull()
     LaunchedEffect(target, layout) {
         val point = physics.point(target ?: return@LaunchedEffect) ?: return@LaunchedEffect
         if (canvas == Size.Zero) return@LaunchedEffect
@@ -371,13 +499,12 @@ private fun EntryGraphView(
     val labelStyle = MaterialTheme.typography.labelMedium
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val names = remember(entries) { entries.associate { it.id to it.headword } }
-    val scopes = remember(entries) { entries.associate { it.id to it.scope } }
     val labels = remember(entries, labelStyle) { HashMap<Long, TextLayoutResult>() }
     // The most linked entries are named even zoomed out.
     val hub = remember(layout) { layout.points.keys.map(layout::degree).sortedDescending().getOrNull(9)?.coerceAtLeast(3) ?: 3 }
     val lit = when {
         focused.isNotEmpty() -> focused + focused.flatMap { layout.neighbours[it].orEmpty() }
-        else -> matched
+        else -> highlighted
     }
 
     Canvas(
@@ -469,11 +596,7 @@ private fun EntryGraphView(
             val degree = layout.degree(id)
             val radius = (3.dp + 1.5.dp * sqrt(degree.toFloat())).toPx()
             val faded = lit != null && id !in lit
-            val color = when {
-                degree == 0 -> colors.outline
-                scopes[id] == Scope.BOOK -> colors.tertiary
-                else -> colors.primary
-            }
+            val color = colorOf[id] ?: colors.outline
             if (id in focused) {
                 drawCircle(colors.primary, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
             } else if (id == root) {
