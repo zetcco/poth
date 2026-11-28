@@ -1,5 +1,6 @@
 package dev.indrajith.poth.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -32,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,19 +55,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -89,7 +99,8 @@ class GraphPlace(val key: String, val name: String, val entries: List<Entry>)
  * The dictionary's links as a graph, one place at a time (chosen by the chips at the top when
  * there is more than one), with or without the entries that link nowhere. With [around], only
  * that entry and the ones a step or two from it ([onAround] null goes back to the whole place).
- * Tapping an entry opens its card ([onOpen]), which leaves the graph usable above it.
+ * Searching lights up the entries whose names match. Tapping an entry opens its card ([onOpen]),
+ * which leaves the graph usable above it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,15 +126,65 @@ fun GraphScreen(
     }
     val camera = remember(place?.key, root?.id, steps) { GraphCamera() }
     val scope = rememberCoroutineScope()
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val matched = remember(shown, query) {
+        query.trim().takeIf { it.isNotEmpty() }?.let { q ->
+            shown.orEmpty().filter { entry -> entry.terms.any { it.contains(q, ignoreCase = true) } }.map { it.id }.toSet()
+        }
+    }
+    // The keyboard goes before a card comes up, which it would cover.
+    val focus = LocalFocusManager.current
+    val open: (Long) -> Unit = { id ->
+        focus.clearFocus()
+        onOpen(id)
+    }
+    BackHandler(enabled = searching) {
+        searching = false
+        query = ""
+    }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (places.size == 1 || root != null) place!!.name else "Graph", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    if (searching) {
+                        val field = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { field.requestFocus() }
+                        TextField(
+                            query,
+                            { query = it },
+                            placeholder = { Text("Find an entry") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            // One match: searching opens it.
+                            keyboardActions = KeyboardActions(onSearch = { matched?.singleOrNull()?.let(open) ?: focus.clearFocus() }),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.fillMaxWidth().focusRequester(field),
+                        )
+                    } else {
+                        Text(if (places.size == 1 || root != null) place!!.name else "Graph", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_back), contentDescription = "Back") }
                 },
                 actions = {
-                    if (camera.moved) TextButton(onClick = { scope.launch { camera.showAll() } }) { Text("Show all") }
+                    if (searching) {
+                        IconButton(
+                            onClick = {
+                                searching = false
+                                query = ""
+                            },
+                        ) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Stop searching") }
+                    } else {
+                        if (camera.moved) TextButton(onClick = { scope.launch { camera.showAll() } }) { Text("Show all") }
+                        IconButton(onClick = { searching = true }) { Icon(painterResource(R.drawable.ic_search), contentDescription = "Find an entry") }
+                    }
                 },
             )
         },
@@ -167,7 +228,8 @@ fun GraphScreen(
                         camera,
                         focused,
                         root = root?.id,
-                        onOpen,
+                        matched,
+                        open,
                         onClear,
                         Modifier.weight(1f).fillMaxWidth(),
                     )
@@ -245,7 +307,8 @@ private val NamedZoom = 56.dp
  * Tapping an entry opens it ([onOpen]); the entries [focused] (those on the card) stand out with
  * the ones they link with, while the rest fade back, and the graph moves to keep them above the
  * card. Tapping nothing lets them go ([onClear]). The [root] of a graph around one entry is ringed
- * and always named.
+ * and always named. While nothing is on the card, the entries [matched] by a search stand out
+ * instead, and the only one is moved into view.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -255,6 +318,7 @@ private fun EntryGraphView(
     camera: GraphCamera,
     focused: Set<Long>,
     root: Long?,
+    matched: Set<Long>?,
     onOpen: (Long) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier,
@@ -291,7 +355,7 @@ private fun EntryGraphView(
     }
 
     // The entry on the card, moved into view above it if it's out of sight or under the card.
-    val target = focused.firstOrNull { it in layout.points }
+    val target = focused.firstOrNull { it in layout.points } ?: matched?.singleOrNull()
     LaunchedEffect(target, layout) {
         val point = physics.point(target ?: return@LaunchedEffect) ?: return@LaunchedEffect
         if (canvas == Size.Zero) return@LaunchedEffect
@@ -311,7 +375,10 @@ private fun EntryGraphView(
     val labels = remember(entries, labelStyle) { HashMap<Long, TextLayoutResult>() }
     // The most linked entries are named even zoomed out.
     val hub = remember(layout) { layout.points.keys.map(layout::degree).sortedDescending().getOrNull(9)?.coerceAtLeast(3) ?: 3 }
-    val lit = if (focused.isEmpty()) null else focused + focused.flatMap { layout.neighbours[it].orEmpty() }
+    val lit = when {
+        focused.isNotEmpty() -> focused + focused.flatMap { layout.neighbours[it].orEmpty() }
+        else -> matched
+    }
 
     Canvas(
         modifier
@@ -391,6 +458,7 @@ private fun EntryGraphView(
             val color = when {
                 lit == null -> colors.outlineVariant
                 edge.a in focused || edge.b in focused -> colors.primary.copy(alpha = 0.8f)
+                edge.a in lit && edge.b in lit -> colors.outline
                 else -> colors.outlineVariant.copy(alpha = 0.3f)
             }
             drawLine(color, a, b, strokeWidth = line)
